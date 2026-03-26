@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ============================================================================
+# ai-lock — Per-project, per-tool lock with resource awareness
+#
+# Lock isolation: each tool gets its OWN lock (vitest ≠ ruff ≠ biome).
+#   Two vitest runs on the same project → blocked.
+#   vitest + ruff on the same project → allowed (if resources OK).
+#
+# Resource gate: checks CPU load + available RAM before running.
+#   If system is overloaded → waits silently until resources free up.
+#   If system is healthy → runs immediately.
+#
+# Output: maximum 2 lines (1 wait + 1 acquired). No repeated messages.
+#   Uses blocking flock (kernel-level) instead of poll loop.
+#
+# Usage: ai-lock --tool <name> <command> [args...]
+#        ai-lock <command> [args...]   (auto-detects tool from command name)
+#
+# Env:
+#   AI_LOCK_MAX_LOAD_PCT=75    — max load as % of CPUs (default: 75)
+#   AI_LOCK_MIN_MEM_MB=2048    — min available RAM in MB (default: 2048)
+#   AI_LOCK_RESOURCE_INTERVAL=3 — seconds between resource checks (default: 3)
+# ============================================================================
+
+# --- Parse --tool flag ---
+TOOL=""
+if [[ "${1:-}" == "--tool" ]]; then
+  TOOL="$2"
+  shift 2
+fi
+
+if [[ $# -eq 0 ]]; then
+  echo "Usage: ai-lock [--tool <name>] <command> [args...]" >&2
+  exit 64
+fi
+
+# Auto-detect tool from command basename if not specified
+[[ -z "$TOOL" ]] && TOOL=$(basename "$1")
+
+# --- Re-entrant detection (prevents deadlock in nested calls) ---
+# If this exact tool is already locked by a parent process, run directly.
+# e.g. bun run test → ai-lock(test) → bun → vitest → ai-lock(vitest) is OK (different tool)
+# but  vitest → ai-lock(vitest) → plugin → vitest → ai-lock(vitest) would deadlock without this
+if [[ ",${_AI_LOCK_HELD:-}," == *",${TOOL},"* ]]; then
+  exec "$@"
+fi
+
+# --- Lock paths (per project + per tool) ---
+LOCK_ROOT="${XDG_RUNTIME_DIR:-/tmp}"
+PROJECT_KEY=$(pwd -P | sha256sum | cut -d' ' -f1)
+LOCK_FILE="${LOCK_ROOT}/ai-lock-${PROJECT_KEY}-${TOOL}.lock"
+HOLDER_FILE="${LOCK_ROOT}/ai-lock-${PROJECT_KEY}-${TOOL}.holder"
+
+# --- Resource thresholds ---
+MAX_LOAD_PCT=${AI_LOCK_MAX_LOAD_PCT:-75}
+MIN_MEM_MB=${AI_LOCK_MIN_MEM_MB:-2048}
+RESOURCE_INTERVAL=${AI_LOCK_RESOURCE_INTERVAL:-3}
+
+check_resources() {
+  local cpus load10 max10 avail_mb
+  cpus=$(nproc)
+  load10=$(awk '{printf "%.0f", $1 * 10}' /proc/loadavg)
+  max10=$(( cpus * MAX_LOAD_PCT / 10 ))
+  avail_mb=$(awk '/MemAvailable/ {printf "%.0f", $2 / 1024}' /proc/meminfo)
+  (( load10 <= max10 && avail_mb >= MIN_MEM_MB ))
+}
+
+cleanup() { rm -f "$HOLDER_FILE"; }
+
+# --- Gate 1: Resource check ---
+if ! check_resources; then
+  _load=$(awk '{print $1}' /proc/loadavg)
+  _cpus=$(nproc)
+  _mem=$(awk '/MemAvailable/ {printf "%.0f", $2 / 1024}' /proc/meminfo)
+  echo "TEST_RESOURCE_WAIT: system busy (load ${_load}/${_cpus} cpus, ${_mem}MB free). Waiting. NOT an error." >&2
+  while ! check_resources; do
+    sleep "$RESOURCE_INTERVAL"
+  done
+fi
+
+# --- Gate 2: Per-tool lock ---
+mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>>"$LOCK_FILE"
+
+if ! flock -x -n 9; then
+  _holder=$(cat "$HOLDER_FILE" 2>/dev/null || echo "unknown")
+  echo "TEST_LOCK_WAIT: ${TOOL} already running (${_holder}). Waiting for lock. NOT an error." >&2
+  flock -x 9  # kernel-level block — no loop, no repeated messages, zero CPU
+fi
+
+# --- Lock acquired ---
+trap cleanup EXIT
+echo "PID=$$ CMD=$*" > "$HOLDER_FILE"
+echo "TEST_LOCK_ACQUIRED: ${TOOL} — starting." >&2
+
+# Mark this tool as locked for child processes (re-entrant detection)
+export _AI_LOCK_HELD="${_AI_LOCK_HELD:+${_AI_LOCK_HELD},}${TOOL}"
+
+"$@"

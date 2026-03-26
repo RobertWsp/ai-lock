@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SELF_DIR" | paste -sd: -)
+REAL_UV=$(PATH="$CLEAN_PATH" command -v uv 2>/dev/null || true)
+
+[[ -z "$REAL_UV" ]] && { echo "ai-lock: uv not found" >&2; exit 127; }
+
+case "${1:-}" in
+  run)
+    case "${2:-}" in
+      pytest|ruff|ty|mypy|biome|tsc|eslint)
+        exec "$HOME/bin/ai-lock" --tool "${2}" "$REAL_UV" "$@" ;;
+    esac ;;
+esac
+
+exec "$REAL_UV" "$@"

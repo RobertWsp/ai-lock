@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# bun wrapper — per-subcommand lock isolation
+# LOCKED: bun test, bun run {test|lint|format|typecheck|check}, bun x {heavy-tool}
+# PASS-THROUGH: install, dev, build, add, remove, everything else
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SELF_DIR" | paste -sd: -)
+REAL_BUN=$(PATH="$CLEAN_PATH" command -v bun 2>/dev/null || true)
+
+if [[ -z "$REAL_BUN" ]]; then
+  echo "ai-lock: bun not found in PATH (excluding $SELF_DIR)" >&2
+  exit 127
+fi
+
+case "${1:-}" in
+  test)
+    exec "$HOME/bin/ai-lock" --tool bun-test "$REAL_BUN" "$@" ;;
+  run)
+    case "${2:-}" in
+      test|test:*)        exec "$HOME/bin/ai-lock" --tool test "$REAL_BUN" "$@" ;;
+      typecheck|type-check) exec "$HOME/bin/ai-lock" --tool typecheck "$REAL_BUN" "$@" ;;
+      lint|lint:*)        exec "$HOME/bin/ai-lock" --tool lint "$REAL_BUN" "$@" ;;
+      format|format:*)    exec "$HOME/bin/ai-lock" --tool format "$REAL_BUN" "$@" ;;
+      check|check:*)      exec "$HOME/bin/ai-lock" --tool check "$REAL_BUN" "$@" ;;
+    esac ;;
+  x)
+    case "${2:-}" in
+      vitest|jest|pytest|ruff|biome|ty|tsc|mypy|eslint)
+        exec "$HOME/bin/ai-lock" --tool "${2}" "$REAL_BUN" "$@" ;;
+    esac ;;
+esac
+
+exec "$REAL_BUN" "$@"
