@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SELF_DIR" | paste -sd: -)
+REAL_BUNX=$(PATH="$CLEAN_PATH" command -v bunx 2>/dev/null || true)
+
+[[ -z "$REAL_BUNX" ]] && { echo "ai-lock: bunx not found" >&2; exit 127; }
+
+_TOOL=""
+for arg in "$@"; do
+  [[ "$arg" == "--" ]] && continue
+  [[ "$arg" == -* ]] && continue
+  _TOOL="$arg"; break
+done
+
+case "$_TOOL" in
+  vitest|jest|pytest|ruff|biome|ty|tsc|mypy|eslint)
+    exec "$HOME/bin/ai-lock" --tool "$_TOOL" "$REAL_BUNX" "$@" ;;
+esac
+
+exec "$REAL_BUNX" "$@"

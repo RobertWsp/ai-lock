@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SELF_DIR" | paste -sd: -)
+REAL_NPM=$(PATH="$CLEAN_PATH" command -v npm 2>/dev/null || true)
+
+[[ -z "$REAL_NPM" ]] && { echo "ai-lock: npm not found" >&2; exit 127; }
+
+case "${1:-}" in
+  test|t)
+    exec "$HOME/bin/ai-lock" --tool npm-test "$REAL_NPM" "$@" ;;
+  run|run-script)
+    case "${2:-}" in
+      test|test:*)        exec "$HOME/bin/ai-lock" --tool test "$REAL_NPM" "$@" ;;
+      typecheck|type-check) exec "$HOME/bin/ai-lock" --tool typecheck "$REAL_NPM" "$@" ;;
+      lint|lint:*)        exec "$HOME/bin/ai-lock" --tool lint "$REAL_NPM" "$@" ;;
+      format|format:*)    exec "$HOME/bin/ai-lock" --tool format "$REAL_NPM" "$@" ;;
+      check|check:*)      exec "$HOME/bin/ai-lock" --tool check "$REAL_NPM" "$@" ;;
+    esac ;;
+  exec)
+    _TOOL=""
+    for arg in "${@:2}"; do
+      [[ "$arg" == "--" ]] && continue
+      [[ "$arg" == -* ]] && continue
+      _TOOL="$arg"; break
+    done
+    case "$_TOOL" in
+      vitest|jest|pytest|ruff|biome|ty|tsc|mypy|eslint)
+        exec "$HOME/bin/ai-lock" --tool "$_TOOL" "$REAL_NPM" "$@" ;;
+    esac ;;
+esac
+
+exec "$REAL_NPM" "$@"

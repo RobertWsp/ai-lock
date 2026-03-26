@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ============================================================================
+# _ai-wrapped — Generic tool wrapper (auto-detects tool name from $0)
+#
+# Symlinked as: vitest, jest, pytest, ruff, biome, ty, tsc, mypy, eslint
+#
+# Features:
+#   - Auto-detects tool name from $0 (symlink name)
+#   - Finds real binary by filtering ~/bin from PATH
+#   - Falls back to ./node_modules/.bin/ for JS tools
+#   - Passes --tool <name> to ai-lock for per-tool isolation
+#   - Skips lock for LSP daemons, --version, --help (no resource impact)
+# ============================================================================
+
+TOOL_NAME="$(basename "$0")"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+
+# --- Find real binary ---
+CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SELF_DIR" | paste -sd: -)
+REAL_BIN=$(PATH="$CLEAN_PATH" command -v "$TOOL_NAME" 2>/dev/null || true)
+
+# Fallback: check local node_modules
+if [[ -z "$REAL_BIN" && -x "./node_modules/.bin/$TOOL_NAME" ]]; then
+  REAL_BIN="./node_modules/.bin/$TOOL_NAME"
+fi
+
+if [[ -z "$REAL_BIN" ]]; then
+  echo "ai-lock: $TOOL_NAME not found in PATH (excluding $SELF_DIR) or ./node_modules/.bin/" >&2
+  exit 127
+fi
+
+# --- Skip lock for LSP daemons, --version, --help ---
+# These are either long-running daemons (would hold lock forever)
+# or instant info commands (no resource impact, no point locking)
+_should_skip() {
+  local first="${1:-}"
+
+  # Universal: instant info commands
+  case "$first" in
+    --version|-V|--help|-h|help|version) return 0 ;;
+  esac
+
+  # Tool-specific: LSP daemons and server modes
+  case "$TOOL_NAME" in
+    biome)
+      case "$first" in
+        lsp-proxy|lsp|start|__print-config) return 0 ;;
+      esac
+      ;;
+    ruff)
+      case "$first" in
+        server|lsp|version) return 0 ;;
+      esac
+      ;;
+    ty)
+      case "$first" in
+        server|lsp) return 0 ;;
+      esac
+      ;;
+    eslint)
+      case "$first" in
+        --print-config|--inspect-config) return 0 ;;
+      esac
+      ;;
+  esac
+
+  return 1
+}
+
+if _should_skip "$@"; then
+  exec "$REAL_BIN" "$@"
+fi
+
+# --- Run through ai-lock with per-tool isolation ---
+exec "$HOME/bin/ai-lock" --tool "$TOOL_NAME" "$REAL_BIN" "$@"
